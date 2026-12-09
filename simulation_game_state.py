@@ -9,7 +9,6 @@ No double plays, sacrifices, steals, errors or in-inning fatigue model.
 import argparse
 import json
 import pickle
-import csv
 import warnings
 import urllib.request
 from datetime import date as dtdate
@@ -98,9 +97,6 @@ def export_dashboard(rows, args, cutoff):
             capped_simulations=r['capped'],same_day_pitches=r['pitches'] if r['pitches'] is not None else '',
             date=args.date,inning=args.inning,model_cutoff=str(cutoff.date()),simulations=args.sims,
             candidate_status='PROVISIONAL - not verified available'))
-    # csv_path=out/'bullpen_results.csv'
-    # with csv_path.open('w',newline='',encoding='utf-8') as f:
-    #     w=csv.DictWriter(f,fieldnames=list(records[0]));w.writeheader();w.writerows(records)
     n=len(rows); fig,ax=plt.subplots(figsize=(13,max(6.8,4.7+n*.57)),dpi=165)
     fig.patch.set_facecolor('white');ax.set_facecolor('white')
     display=list(reversed(rows));ys=np.arange(n)
@@ -412,6 +408,7 @@ def auto_game(args, ap):
         order.append((pid, hand))
 
     args.batters=order
+    args.batter_names = {pid: bio(pid).get('fullName', str(pid)) for pid, _ in order}
     used_before={pl.get('matchup',{}).get('pitcher',{}).get('id') for pl in plays[:ix]}
     # Current inning-start pitcher, if any, is the actual first-PA pitcher.
     actual=first.get('matchup',{}).get('pitcher',{}).get('id')
@@ -472,6 +469,74 @@ def auto_game(args, ap):
     print('WARNING: Historical model features remain frozen at 2025-09-04 for all game dates.')
 
 
+def export_batter_comparison(rows, args, classes):
+    """Compare decision-time lineup projections with observed PA slots."""
+    best = rows[0]
+    chosen = next((r for r in rows if r['pid'] == args.actual_pitcher), None)
+    names = {int(x.split(':', 1)[0]): x.split(':', 1)[1] for x in args.pitcher_names
+             if ':' in x and x.split(':', 1)[0].isdigit()}
+    info = getattr(args, 'observed_context', None)
+    observed = info['inning_plays'][info['selected_offset']:] if info else []
+    records, display = [], []
+    order = ['1B', '2B_3B', 'BB_HBP', 'HR', 'K', 'OTHER_OUT']
+    for i in range(args.next_batters):
+        bid, _ = args.batters[i % len(args.batters)]
+        batter = getattr(args, 'batter_names', {}).get(bid, str(bid))
+        play = observed[i] if i < len(observed) else {}
+        matchup = play.get('matchup', {})
+        ab = matchup.get('batter', {})
+        actual = matchup.get('pitcher', {})
+        result = play.get('result', {})
+        event = result.get('event', result.get('eventType', 'N/A'))
+        notes = []
+        if not play: notes.append('No observed PA')
+        elif ab.get('id') != bid: notes.append('Different batter')
+        if play and actual.get('id') != args.actual_pitcher: notes.append('Pitcher changed')
+        for role, row in [('Recommended', best), ('Manager choice', chosen)]:
+            count = int(row['pa_counts'][i]) if row is not None else 0
+            probs = dict(zip(classes, row['pa_sums'][i] / count)) if count else {}
+            reach = count / args.sims if row is not None else None
+            pid = row['pid'] if row is not None else args.actual_pitcher
+            name = names.get(pid, str(pid)) if pid is not None else 'N/A'
+            rec = dict(pa_slot=i+1, projected_batter_id=bid, projected_batter=batter,
+                       role=role, pitcher_id=pid, pitcher=name, reach_probability=reach,
+                       reached_simulations=count, **{k: probs.get(k) for k in order},
+                       observed_batter_id=ab.get('id'), observed_batter=ab.get('fullName', 'N/A'),
+                       observed_pitcher_id=actual.get('id'), observed_pitcher=actual.get('fullName', 'N/A'),
+                       observed_event=event, observed_event_type=result.get('eventType', ''),
+                       notes='; '.join(notes))
+            records.append(rec)
+            display.append([f'{i+1}. {batter}' if role == 'Recommended' else '',
+                            role + '\n' + name, f'{reach:.1%}' if reach is not None else 'N/A',
+                            *[f'{probs[k]:.1%}' if k in probs else 'N/A' for k in order],
+                            (ab.get('fullName', 'N/A') + '\n' + actual.get('fullName', 'N/A') + '\n' + event +
+                             ('\n' + '; '.join(notes) if notes else '')) if role == 'Manager choice' else ''])
+    out = Path(args.output_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    fig, ax = plt.subplots(figsize=(19, 3.1 + .85*len(display)), dpi=165)
+    ax.axis('off')
+    table = ax.table(cellText=display, colLabels=['Projected batter', 'Pitcher / role', 'PA reach',
+                     '1B', '2B / 3B', 'BB / HBP', 'HR', 'K', 'Other out', 'Observed batter / pitcher / event'],
+                     colWidths=[.15,.15,.065,.065,.065,.065,.055,.055,.065,.265],
+                     cellLoc='center', bbox=[0,0,1,1])
+    table.auto_set_font_size(False); table.set_fontsize(10)
+    for (r,c), cell in table.get_celld().items():
+        cell.set_edgecolor('#D5DFE8')
+        if r == 0:
+            cell.set_facecolor('#263548'); cell.set_text_props(color='white', weight='bold')
+        else:
+            cell.set_facecolor('#E5F4EF' if r % 2 else '#FFF3E1')
+    fig.suptitle('Upcoming Batter Matchups | Prediction vs. Reality', x=.035, y=.97, ha='left', fontsize=21, weight='bold')
+    fig.text(.035,.91,f'{args.date} | Inning {args.inning} | Outs {args.outs} | {args.sims:,} simulations per pitcher', fontsize=12)
+    fig.subplots_adjust(left=.035,right=.965,top=.85,bottom=.16)
+    fig.text(.035,.045,'Outcome probabilities are conditional on reaching the PA, averaged over simulated game states. PA reach is unconditional.\n'
+             'Both projected pitchers are assumed to remain in the game. Observed events are retrospective; substitutions may break matchup alignment.\n'
+             'N/A means unavailable or not reached. Counterfactual outcomes are not observed.', fontsize=10, linespacing=1.5)
+    png = out / 'bullpen_batter_comparison.png'
+    fig.savefig(png, facecolor='white'); plt.close(fig)
+    print(f'Saved batter dashboard: {png.resolve()}')
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--model-dir', default='results/bullpen_quick')
@@ -490,6 +555,7 @@ def main():
     ap.add_argument('--third', type=int, choices=(0,1), default=0)
     ap.add_argument('--lead', type=int, default=0, help='Pitching team lead (negative if trailing)')
     ap.add_argument('--walkoff', action='store_true', help='Stop as soon as home batting team takes lead in bottom 9+')
+    ap.add_argument('--next-batters', type=int, default=3, help='Number of upcoming PA slots to report (1-9)')
     ap.add_argument('--sims', type=int, default=10000)
     ap.add_argument('--seed', type=int, default=42)
     ap.add_argument('--max-pa', type=int, default=40)
@@ -505,6 +571,7 @@ def main():
         auto_game(args, ap)
     elif not args.batters or not args.pitchers:
         ap.error('Use --team for automatic lookup, or supply both --batters and --pitchers')
+    if not 1 <= args.next_batters <= 9: ap.error('--next-batters must be between 1 and 9')
     if args.sims < 1 or args.max_pa < 1: ap.error('--sims and --max-pa must be positive')
     if args.walkoff and args.inning < 9: ap.error('--walkoff requires inning >= 9')
     if args.walkoff and args.lead < 0: ap.error('Home batting team already leads; not a valid start for a walk-off scenario')
@@ -550,12 +617,14 @@ def main():
                 else:
                     effective_stand = stand
 
-                req=SimpleNamespace(batter=batter,pitcher=pitcher,stand=stand,throws=throws,
+                req=SimpleNamespace(batter=batter,pitcher=pitcher,stand=effective_stand,throws=throws,
     date=args.date,inning=args.inning,outs=outs,first=bases[0],second=bases[1],third=bases[2],lead=lead)
                 features,_=bp.make_features(req,meta,state,workload)
                 probs=np.asarray(model.predict_proba(features)[0],dtype=float)
                 probs=np.maximum(probs,0);cache[key]=probs/probs.sum()
             return cache[key]
+        pa_counts = np.zeros(args.next_batters, dtype=np.int64)
+        pa_sums = np.zeros((args.next_batters, len(classes)), dtype=float)
         rng=np.random.default_rng(args.seed)  # consistent seed across candidates
         runs=np.empty(args.sims,dtype=np.int32);walkoffs=0;capped=0
         for i in range(args.sims):
@@ -563,6 +632,9 @@ def main():
             outs=args.outs;scored=0;batter_idx=0;pa=0
             while outs<3 and pa<args.max_pa:
                 probs=probabilities(batter_idx,outs,bases,args.lead-scored)
+                if pa < args.next_batters:
+                    pa_counts[pa] += 1
+                    pa_sums[pa] += probs
                 outcome=classes[int(rng.choice(len(classes),p=probs))]
                 bases,outs,added=update(outcome,bases,outs)
                 scored+=added;pa+=1;batter_idx=(batter_idx+1)%len(args.batters)
@@ -575,7 +647,8 @@ def main():
         ci=wilson(primary_count,args.sims) if args.walkoff else (float('nan'),float('nan'))
         rows.append(dict(pid=pitcher,hand=throws,er=float(runs.mean()),p1=p1/args.sims,
                          p2=p2/args.sims,walkoff=walkoffs/args.sims if args.walkoff else float('nan'),
-                         ci=ci,capped=capped,pitches=prior_pitches))
+                         ci=ci,capped=capped,pitches=prior_pitches,
+                         pa_counts=pa_counts,pa_sums=pa_sums))
     if not rows:ap.error('No eligible pitchers after filters')
     if args.team and len(rows)<2:ap.error('Fewer than two candidates; cannot rank alternatives')
     rows.sort(key=lambda r:r['walkoff'] if args.walkoff else r['er'])
@@ -588,6 +661,7 @@ def main():
     export_dashboard(rows,args,cutoff)
     if getattr(args, "observed_context", None):
         export_comparison(rows, args, actual_outcome(args))
+    export_batter_comparison(rows, args, classes)
 
 if __name__ == '__main__':
     main()
