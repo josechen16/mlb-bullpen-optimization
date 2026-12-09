@@ -659,3 +659,168 @@ This project was developed for academic research and educational purposes.
 All reported probabilities and expected-run estimates are model-based predictions, not guaranteed real-world outcomes.
 
 The system provides a framework for comparing pitching alternatives under simulated historical game conditions and investigating how those recommendations relate to actual managerial decisions.
+
+---
+
+## Final Project: Batter-Level Bullpen Decision Support
+
+The final version extends the bullpen optimization system with
+individual plate appearance predictions and historical outcome
+comparisons.
+
+### Final System Capabilities
+
+The system provides three complementary dashboards:
+
+| Dashboard | Purpose |
+|---|---|
+| Bullpen Recommendation | Rank candidate pitchers by expected runs or walk-off probability |
+| Prediction vs. Reality | Compare the model recommendation with the manager's actual decision |
+| Batter-Level Analysis | Compare individual matchup probabilities with observed plate appearance outcomes |
+
+### Batter-Level Outcome Prediction
+
+For each upcoming batter, the existing XGBoost model estimates
+six possible plate appearance outcomes:
+
+- Single (1B)
+- Double or Triple (2B/3B)
+- Walk or Hit by Pitch (BB/HBP)
+- Home Run (HR)
+- Strikeout (K)
+- Other Out
+
+The probabilities are averaged across simulated game states,
+conditional on the corresponding plate appearance being reached.
+
+The system also reports PA Reach Probability, representing the
+probability that the game continues long enough for a particular
+upcoming batter to appear.
+
+Historical batter substitutions, pitching changes, and unobserved
+plate appearances are identified separately.
+
+### Running the Final System
+
+```bash
+python simulation_game_state.py --date YYYY-MM-DD --team TEAM --opponent OPPONENT --inning N --outs N --state-index 0 --sims 10000 --next-batters 3
+```
+
+The number of upcoming batters can be customized using
+the `--next-batters` argument.
+
+### Case Study 1: Arizona vs. Minnesota
+
+Date: September 12, 2025
+
+Game situation: Bottom of the ninth inning, zero outs,
+bases empty, Arizona leading by two runs.
+
+```bash
+python simulation_game_state.py --date 2025-09-12 --team AZ --opponent MIN --inning 9 --outs 0 --state-index 0 --sims 10000 --next-batters 3
+```
+
+| Metric | Result |
+|---|---|
+| Candidate pitchers | 5 |
+| Simulations per pitcher | 10,000 |
+| Recommended pitcher | Andrew Saalfrank |
+| Manager-selected pitcher | Jake Woodford |
+| Recommended walk-off probability | 3.80% |
+| Manager-selected walk-off probability | 4.95% |
+| Absolute predicted risk reduction | 1.15 percentage points |
+| Relative predicted risk reduction | 23.23% |
+| Observed walk-off | Yes |
+
+Against Kody Clemens, the model estimated a home run probability
+of 3.4% for Saalfrank and 4.6% for Woodford.
+The observed outcome was a home run against Woodford.
+
+The system also identified a mismatch between projected batter
+Ryan Fitzgerald and observed batter Edouard Julien.
+
+### Case Study 2: New York Mets vs. Cincinnati
+
+Date: September 5, 2025
+
+Game situation: Bottom of the ninth inning, one out,
+bases loaded, New York leading 5-4.
+
+```bash
+python simulation_game_state.py --date 2025-09-05 --team NYM --opponent CIN --inning 9 --outs 1 --state-index 0 --sims 100000 --next-batters 3
+```
+
+| Metric | Result |
+|---|---|
+| Candidate pitchers | 6 |
+| Simulations per pitcher | 100,000 |
+| Recommended pitcher | Edwin Diaz |
+| Manager-selected pitcher | Edwin Diaz |
+| Predicted walk-off probability | 28.13% |
+| Actual remaining runs | 0 |
+| Observed walk-off | No |
+
+| Upcoming Batter | PA Reach Probability | Observed Outcome |
+|---|---:|---|
+| Elly De La Cruz | 100.0% | Strikeout |
+| Gavin Lux | 91.8% | Groundout |
+| Austin Hays | 32.2% | No observed PA |
+
+The third projected batter did not appear because the game
+ended after the first two batters were retired.
+
+### Final Output Files
+
+Each historical game-state evaluation generates three PNG dashboards:
+
+- `bullpen_dashboard.png`
+- `bullpen_comparison.png`
+- `bullpen_batter_comparison.png`
+
+Output directory:
+
+```text
+results/bullpen_demo/
+    YYYY-MM-DD/
+        OPPONENT-TEAM/
+            inning_N/
+                outs_N_state_N/
+```
+
+### Final Results
+
+The two final case studies involved 650,000 Monte Carlo simulations
+across 11 pitcher-scenario evaluations.
+
+The completed system demonstrates:
+
+- Context-aware bullpen optimization
+- Historical game-state reconstruction
+- Pitcher-batter matchup probability estimation
+- Walk-off risk assessment
+- Retrospective decision comparison
+- Batter-level decision explanation
+- Conditional plate appearance predictions
+
+### Limitations
+
+- Candidate pitcher availability is provisional.
+- Rest, fatigue, and bullpen workload restrictions are incomplete.
+- Baserunning and out transitions are simplified.
+- Future batter substitutions are not explicitly modeled.
+- Historical batting-order reconstruction may be imperfect.
+- Model features are frozen at September 4, 2025.
+- Monte Carlo uncertainty does not account for model prediction error.
+- Counterfactual pitcher outcomes cannot be directly observed.
+- The two case studies demonstrate functionality rather than
+  comprehensive predictive accuracy.
+
+### Conclusion
+
+This project combines machine learning, Monte Carlo simulation,
+and historical MLB game data into a bullpen decision support system.
+
+Rather than simply ranking pitchers, the final system provides
+context-specific recommendations, estimated risks, and individual
+batter matchup explanations to support baseball decision-making.
+
